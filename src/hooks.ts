@@ -15,6 +15,7 @@ import { toPageIndexes } from "./ocr/page-spec";
 import { parseOcrPrefs, RawPrefValue } from "./ocr/prefs";
 import { debugLog } from "./debug-log";
 import { registerStageOverlayMenu, unregisterStageOverlayMenu } from "./ocr/stage-overlay";
+import { closeReadersFor, readerList } from "./zotero/reader-tabs";
 import { t } from "./locale";
 
 const initializedWindows = new WeakSet<Window>();
@@ -54,21 +55,6 @@ function getFallbackSelection(): SelectionItem[] {
     getActiveZoteroPane?: () => { getSelectedItems(): unknown[] } | null;
   }).getActiveZoteroPane?.();
   return (pane?.getSelectedItems?.() || []) as SelectionItem[];
-}
-
-/**
- * 兜底:手动触发 MenuManager 重建「主条目」右键菜单。
- * 缓解 Zotero 已知 bug——注销插件菜单后主条目右键菜单打不开。
- * 加载时执行可修复被其它插件搞坏的菜单;注销后执行是尽力而为的缓解。
- */
-function rebuildLibraryItemMenu(): void {
-  try {
-    const mm = (Zotero as unknown as {
-      MenuManager?: { updateMenuPopup?: (popup: unknown, target: string) => void };
-    }).MenuManager;
-    const popup = Zotero.getMainWindow()?.document?.getElementById("zotero-itemmenu");
-    if (mm?.updateMenuPopup && popup) mm.updateMenuPopup(popup, "main/library/item");
-  } catch { /* best-effort */ }
 }
 
 function createJob(jobIndex: number, item: SelectionItem, path: string, extra: Partial<Job> = {}): Job {
@@ -477,19 +463,6 @@ async function itemPath(item: SelectionItem): Promise<string | false> {
   return await item.getFilePathAsync?.() || item.getFilePath?.() || false;
 }
 
-function readerList(): Array<{ itemID?: number; close?: () => void; navigate?: (loc: { pageIndex: number }) => Promise<void> }> {
-  return (Zotero as unknown as { Reader?: { _readers?: Array<{ itemID?: number; close?: () => void; navigate?: (loc: { pageIndex: number }) => Promise<void> }> } }).Reader?._readers || [];
-}
-
-function closeReadersFor(itemID: number): void {
-  const tabs = (Zotero.getMainWindow() as unknown as { Zotero_Tabs?: { getTabIDByItemID?: (id: number) => string; close: (id: string) => void } }).Zotero_Tabs;
-  const tabID = tabs?.getTabIDByItemID?.(itemID);
-  if (tabID) tabs?.close(tabID);
-  for (const r of readerList()) {
-    if (r.itemID === itemID) r.close?.();
-  }
-}
-
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -629,8 +602,6 @@ async function onStartup(): Promise<void> {
       // MenuManager 不可用时不崩溃,降级为无右键菜单
       contextMenuController = null;
     }
-    // 兜底:加载时强制重建主条目右键菜单(修复被其它插件禁用搞坏的菜单)
-    rebuildLibraryItemMenu();
   }
   // 末尾再补挂一次:异步初始化期间恢复的 reader 若走了事件路径但容器
   // 未就绪,这里幂等补上(已有按钮则跳过)。
@@ -674,8 +645,6 @@ async function onShutdown(): Promise<void> {
   if (contextMenuController) {
     try { contextMenuController.unregister(); } catch { /* best-effort */ }
     contextMenuController = null;
-    // 兜底:注销后强制重建菜单(实测压不住 shutdown 之后的破坏,尽力而为)
-    rebuildLibraryItemMenu();
   }
   unregisterReaderToolbar();
   for (const window of Zotero.getMainWindows()) {

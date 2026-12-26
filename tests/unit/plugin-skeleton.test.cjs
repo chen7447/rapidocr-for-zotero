@@ -16,6 +16,7 @@ function read(relativePath) {
 function createBootstrapSandbox() {
   const calls = {
     loadSubScript: [],
+    sandboxes: [],
     startup: 0,
     windowLoads: [],
     windowUnloads: [],
@@ -38,6 +39,7 @@ function createBootstrapSandbox() {
       logError() {},
     },
     Services: {
+      scriptSecurityManager: { getSystemPrincipal() { return "system"; } },
       io: {
         newURI(value) { return value; },
         getProtocolHandler() {
@@ -45,8 +47,9 @@ function createBootstrapSandbox() {
         },
       },
       scriptloader: {
-        loadSubScript(uri, target) {
-          calls.loadSubScript.push({ uri, target });
+        loadSubScriptWithOptions(uri, options) {
+          const { target } = options;
+          calls.loadSubScript.push({ uri, options });
           target.addon = addon;
           sandbox.Zotero.PDFOCRForZotero = addon;
         },
@@ -59,7 +62,15 @@ function createBootstrapSandbox() {
         },
       },
       interfaces: { amIAddonManagerStartup: {} },
+      utils: {
+        Sandbox: function (principal, options) {
+          calls.sandboxes.push({ principal, options });
+          return {};
+        },
+      },
     },
+    Worker: function () {},
+    setTimeout, clearTimeout, setInterval, clearInterval,
     IOUtils: {
       readUTF8URI() { throw new Error("IOUtils.readUTF8URI not available in test sandbox"); },
       makeDirectory() { throw new Error("IOUtils.makeDirectory not available in test sandbox"); },
@@ -78,13 +89,13 @@ function createBootstrapSandbox() {
   return { sandbox, calls, chromeHandle };
 }
 
-test("manifest targets Zotero 9.0–10.0.x", () => {
+test("manifest targets Zotero 9.0–11.x", () => {
   const manifest = JSON.parse(read("addon/manifest.json"));
   assert.equal(manifest.manifest_version, 2);
   assert.equal(manifest.name, "RapidOCR for Zotero");
   assert.match(manifest.version, /^\d+(?:\.\d+){0,3}(?:b\d+)?$/i);
   assert.equal(manifest.applications.zotero.strict_min_version, "9.0");
-  assert.equal(manifest.applications.zotero.strict_max_version, "10.0.*");
+  assert.equal(manifest.applications.zotero.strict_max_version, "11.*");
   assert.equal(manifest.applications.zotero.id, "pdfocrforzotero@example.com");
   assert.match(manifest.applications.zotero.update_url, /^https:\/\//);
 });
@@ -114,6 +125,20 @@ test("bootstrap delegates lifecycle and destroys state on shutdown", async () =>
   assert.equal(calls.shutdown, 1);
   assert.equal(chromeHandle.destructed, true);
   assert.equal(sandbox.Zotero.PDFOCRForZotero, undefined);
+});
+
+test("bundle runs in its own sandbox with unfrozen built-ins (Zotero 11)", async () => {
+  const { sandbox, calls } = createBootstrapSandbox();
+  await sandbox.startup({ id: "pdfocrforzotero@example.com", version: "1.0", rootURI: "jar:file:///x.xpi!/" }, 3);
+  assert.equal(calls.sandboxes.length, 1);
+  assert.equal(calls.sandboxes[0].options.freezeBuiltins, false);
+  const { options } = calls.loadSubScript[0];
+  assert.equal(options.allowUnsafeURL, true);
+  for (const name of ["Zotero", "Services", "IOUtils", "PathUtils", "Worker", "setTimeout", "clearTimeout",
+    "setInterval", "clearInterval", "console", "performance", "addonID", "addonVersion", "addonRoot"]) {
+    assert.notEqual(options.target[name], undefined, `${name} missing from the bundle scope`);
+  }
+  assert.equal(options.target._globalThis, options.target);
 });
 
 test("source hooks make repeated window load idempotent", () => {

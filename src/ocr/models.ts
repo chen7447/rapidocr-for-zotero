@@ -31,7 +31,7 @@ async function fetchText(name: string): Promise<string> {
  */
 async function loadCharacterDict(): Promise<string[]> {
   const text = await fetchText("ppocr_keys_v1.txt");
-  const chars = text.split("\n");
+  const chars = text.split(/\r?\n/); // Windows 检出(autocrlf)会把字典转成 CRLF
   chars.unshift("blank"); // index 0 = CTC blank
   chars.push(" ");        // last index = space
   return chars;

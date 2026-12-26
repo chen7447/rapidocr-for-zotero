@@ -19,6 +19,12 @@ export function stageOverlayEnabled(): boolean {
   }
 }
 
+/** Zotero 11(Firefox 153)起 checked 只看属性是否存在,"false" 也算勾选;关闭时必须移除属性。 */
+function paintChecked(item: Element, on: boolean): void {
+  if (on) item.setAttribute("checked", "true");
+  else item.removeAttribute("checked");
+}
+
 /** 帮助菜单 checkbox 注册(幂等,照 debugLog.registerHelpMenuItem 模式)。
  *  双入口:onStartup 遍历主窗口 + onMainWindowLoad,各调一次,按 MENU_ID 查重。 */
 export function registerStageOverlayMenu(doc: Document): void {
@@ -33,12 +39,16 @@ export function registerStageOverlayMenu(doc: Document): void {
     item.id = MENU_ID;
     item.setAttribute("type", "checkbox");
     item.setAttribute("label", t("stageOverlay.menu"));
-    if (stageOverlayEnabled()) item.setAttribute("checked", "true");
+    paintChecked(item, stageOverlayEnabled());
     item.addEventListener("command", () => {
       const on = !stageOverlayEnabled();
       try {
         (Zotero as unknown as { Prefs?: { set(k: string, v: unknown): void } }).Prefs?.set(PREF_KEY, on);
-        item.setAttribute("checked", on ? "true" : "false");
+        // 每个主窗口各有一个菜单项(Zotero 11 可开多窗口),一起同步
+        for (const win of Zotero.getMainWindows()) {
+          const el = win.document.getElementById(MENU_ID);
+          if (el) paintChecked(el as unknown as Element, on);
+        }
         debugLog.log(`stage overlay ${on ? "enabled" : "disabled"}`);
       } catch {
         /* pref 写失败:状态不动 */

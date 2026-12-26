@@ -6,6 +6,44 @@ var addonContext;
 
 function install(_data, _reason) {}
 
+/**
+ * Global scope for the plugin bundle.
+ *
+ * Zotero 11 (Firefox 153) freezes the built-ins of the bootstrap scope. The
+ * bundled pdf.js ships core-js polyfills that extend built-in prototypes, and
+ * pdf-lib assigns inherited members such as `Foo.prototype.toString = ...`;
+ * both throw on frozen built-ins. So the bundle gets a sandbox of its own with
+ * freezing off. Older versions ignore the option.
+ *
+ * The globals mirror what Zotero puts into a plugin's bootstrap scope.
+ */
+function createAddonSandbox(id) {
+  const sandbox = new Components.utils.Sandbox(
+    Services.scriptSecurityManager.getSystemPrincipal(),
+    {
+      sandboxName: `${id} bundle`,
+      freezeBuiltins: false,
+      wantGlobalProperties: [
+        "atob", "btoa", "Blob", "crypto", "CSS", "ChromeUtils", "DOMParser",
+        "fetch", "File", "FileReader", "TextDecoder", "TextEncoder", "URL",
+        "URLSearchParams", "XMLHttpRequest",
+      ],
+    },
+  );
+  Object.assign(sandbox, {
+    Zotero,
+    Services,
+    IOUtils,
+    PathUtils,
+    Worker,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  });
+  return sandbox;
+}
+
 async function startup({ id, version, rootURI }, _reason) {
   await Zotero.initializationPromise;
 
@@ -29,14 +67,9 @@ async function startup({ id, version, rootURI }, _reason) {
     .QueryInterface(Components.interfaces.nsIResProtocolHandler);
   resProto.setSubstitution("pdfocrforzotero", Services.io.newURI(rootURI));
 
-  addonContext = { addonID: id, addonVersion: version, addonRoot: rootURI };
+  addonContext = createAddonSandbox(id);
+  Object.assign(addonContext, { addonID: id, addonVersion: version, addonRoot: rootURI });
   addonContext._globalThis = addonContext;
-  addonContext.Zotero = Zotero;
-  addonContext.Services = Services;
-  addonContext.Components = Components;
-  addonContext.IOUtils = IOUtils;
-  addonContext.PathUtils = PathUtils;
-  addonContext.ChromeUtils = ChromeUtils;
   // The bundled onnxruntime-web glue calls console.* at factory init; the
   // bootstrap sandbox doesn't expose `console` as a bare global.
   addonContext.console = {
@@ -51,9 +84,11 @@ async function startup({ id, version, rootURI }, _reason) {
     timeOrigin: Date.now(),
   };
 
-  Services.scriptloader.loadSubScript(
+  // Zotero 11 (Firefox 153) refuses jar:file: scripts unless allowUnsafeURL is
+  // set; older versions ignore the option.
+  Services.scriptloader.loadSubScriptWithOptions(
     rootURI + "content/scripts/pdf-ocr-for-zotero.js",
-    addonContext,
+    { target: addonContext, allowUnsafeURL: true },
   );
   await Zotero.PDFOCRForZotero.hooks.onStartup();
 }
